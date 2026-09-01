@@ -1,0 +1,160 @@
+*This project has been created as part of the 42 curriculum by hajadid.*
+
+# Inception
+
+## Description
+
+Inception is a system administration project that consists of setting up a small, secure web infrastructure entirely with Docker, inside a dedicated virtual machine.
+
+The goal is to deploy three services, each in its own container, built from scratch with a hand-written Dockerfile (no pre-built images pulled from Docker Hub, aside from the base Debian image itself):
+
+- **NGINX** — the only entrypoint into the infrastructure, exposed on port 443 and serving traffic exclusively over TLSv1.2/TLSv1.3.
+- **WordPress + php-fpm** — the CMS and its PHP processor, reachable only from the internal Docker network (no direct exposure to the host).
+- **MariaDB** — the database backing WordPress, also isolated on the internal network.
+
+Data persistence is handled through two Docker named volumes (WordPress files and the MariaDB database), and all services communicate over a single custom `inception` bridge network. Sensitive values (passwords) are injected via Docker secrets rather than baked into images or committed to version control.
+
+## Project Architecture & Design Choices
+
+```
+WWW ──443/TLS──▶ [nginx] ──9000──▶ [wordpress+php-fpm] ──3306──▶ [mariadb]
+                                          │                          │
+                                   wordpress volume              mariadb volume
+```
+
+- Each container runs a single responsibility (separation of concerns): nginx handles TLS termination and reverse proxying, wordpress+php-fpm handles application logic, mariadb handles data storage.
+- Only nginx is exposed to the host, on port 443. Every other service is reachable only through the internal `inception` Docker network.
+- Each container's main process (nginx in foreground, `mysqld_safe`, `php-fpm -F`) runs as PID 1, so it correctly reaps zombie processes and handles shutdown signals — no `tail -f`, `sleep infinity`, or similar hacks.
+
+### Virtual Machines vs Docker
+
+A **virtual machine** virtualizes an entire hardware stack, running a full guest OS (its own kernel, drivers, init system) on top of a hypervisor. It offers strong isolation but is heavy: slow to boot, resource-hungry, and large in disk footprint.
+
+A **Docker container** virtualizes at the OS level: containers share the host's kernel and use Linux namespaces and cgroups for isolation, rather than emulating hardware. This makes containers lightweight, fast to start, and easy to reproduce — ideal for packaging individual services. In this project, the VM provides the outer, general-purpose isolated environment (as required by the subject), while Docker provides fine-grained, per-service isolation inside it.
+
+### Secrets vs Environment Variables
+
+**Environment variables** (`.env`) are convenient for non-sensitive configuration (domain name, database name, usernames) but are visible in plaintext to anyone who can inspect the container (`docker inspect`, process environment, etc.), and are easy to accidentally commit to version control.
+
+**Docker secrets** are mounted as files at `/run/secrets/<name>` inside the container at runtime, never baked into the image layers, and not exposed through `docker inspect` the way environment variables are. This project uses secrets for all passwords (MariaDB root/user passwords, WordPress admin/user passwords), while `.env` is reserved for non-sensitive values — matching the subject's explicit requirement that no password appear in a Dockerfile or be committed to the repository.
+
+### Docker Network vs Host Network
+
+With `network: host`, a container shares the host's network stack directly — no isolation, no internal DNS between containers, and every exposed port on the container is exposed on the host. This is forbidden by the subject and defeats the purpose of containerized isolation.
+
+A **custom Docker (bridge) network**, as used here (`inception`), gives each container its own network namespace, automatic DNS resolution by service name (e.g., `wordpress` resolves to the WordPress container's IP), and lets you control precisely which ports are exposed to the host (only nginx's 443) versus which stay internal (MariaDB's 3306, php-fpm's 9000).
+
+### Docker Volumes vs Bind Mounts
+
+A **bind mount** maps an arbitrary host path directly into a container; it's simple and great for local development, but it's not portable (tied to a specific host path) and file ownership/permissions can be inconsistent between host and container.
+
+A **named volume** is managed entirely by Docker, has a defined lifecycle independent of any single container, and is portable across hosts. This project uses named volumes (`mariadb_data`, `wordpress_data`) as required by the subject, configured with the `local` driver and bind-mount driver options so the underlying data physically lives at `/home/hajadid/data/mariadb` and `/home/hajadid/data/wordpress` on the host, while still being managed as proper Docker volumes.
+
+## Instructions
+
+### Prerequisites
+
+- A Linux virtual machine with Docker Engine and Docker Compose installed.
+- `hajadid.42.fr` resolving to `127.0.0.1` (added to `/etc/hosts`).
+
+### Setup
+
+1. Clone the repository.
+2. Create the `secrets/` files with real passwords:
+   - `secrets/db_password.txt`
+   - `secrets/db_root_password.txt`
+   - `secrets/credentials.txt`
+3. Fill in `srcs/.env` with the required non-sensitive variables (`DOMAIN_NAME`, `MYSQL_DATABASE`, `MYSQL_USER`, `WP_TITLE`, `WP_ADMIN_NAME`, `WP_ADMIN_MAIL`, `WP_USER_NAME`, `WP_USER_MAIL`).
+4. Build and launch everything:
+
+   ```bash
+   make
+   ```
+
+5. Visit `https://hajadid.42.fr` in a browser (accepting the self-signed certificate warning).
+
+### Useful commands
+
+```bash
+make        # build and start all containers
+make stop   # stop containers without removing them
+make down   # stop and remove containers
+make clean  # remove containers and prune unused Docker resources
+make fclean # clean + wipe persisted volume data (destructive)
+make re     # fclean + full rebuild
+```
+
+See `USER_DOC.md` and `DEV_DOC.md` for detailed usage and development documentation.
+
+## Resources
+
+- [Docker official documentation](https://docs.docker.com/)
+- [Docker Compose file reference](https://docs.docker.com/compose/compose-file/)
+- [NGINX documentation](https://nginx.org/en/docs/)
+- [MariaDB Knowledge Base](https://mariadb.com/kb/en/)
+- [WP-CLI documentation](https://wp-cli.org/)
+- [WordPress Codex — wp-config.php](https://developer.wordpress.org/apis/wp-config-php/)
+- [PID 1 in Docker containers — Baeldung](https://www.baeldung.com/ops/docker-pid-1-process)
+
+### AI usage
+
+An AI assistant (Claude) was used throughout this project as a learning and drafting aid:
+
+- Explaining Docker concepts (images, containers, networks, volumes, PID 1) in plain terms while building a personal reference guide.
+- Reviewing and structuring the Dockerfiles, configuration files, and shell scripts (`init_db.sh`, `wpconfig.sh`) for each service — proposing patterns like initialization markers to make scripts idempotent across container restarts.
+- Drafting the `docker-compose.yml`, `Makefile`, and this `README.md` as a starting point, subsequently reviewed, tested, and adjusted by hand.
+
+All generated code and configuration were tested on the actual VM, understood line-by-line, and modified as needed before being considered part of the final submission.
+
+
+
+
+
+
+
+
+
+
+
+
+/////////////////////////
+
+<!-- # set -e
+
+# MYSQL_ROOT_PASSWORD=$(cat /run/secrets/db_root_password)
+# MYSQL_PASSWORD=$(cat /run/secrets/db_password)
+
+# INIT_MARKER="/var/lib/mysql/.inception_initialized"
+
+# if [ ! -f "$INIT_MARKER" ]; then
+#     echo "First run: initializing database..."
+
+#     service mariadb start
+
+#     echo "Waiting for MariaDB..."
+#     while ! mysqladmin ping --silent; do
+#         sleep 2
+#     done
+
+#     echo "MariaDB is ready."
+
+#     mysql -u root <<EOF
+# CREATE DATABASE IF NOT EXISTS \`${MYSQL_DATABASE}\`;
+# CREATE USER IF NOT EXISTS \`${MYSQL_USER}\`@'%' IDENTIFIED BY '${MYSQL_PASSWORD}';
+# GRANT ALL PRIVILEGES ON \`${MYSQL_DATABASE}\`.* TO \`${MYSQL_USER}\`@'%';
+# ALTER USER 'root'@'localhost' IDENTIFIED BY '${MYSQL_ROOT_PASSWORD}';
+# FLUSH PRIVILEGES;
+# EOF
+
+#     touch "$INIT_MARKER"
+
+#     echo "Initialization complete."
+
+#     mysqladmin -u root -p"${MYSQL_ROOT_PASSWORD}" shutdown
+# else
+#     echo "Database already initialized, skipping setup."
+# fi
+
+# exec mysqld_safe
+
+#!/bin/sh -->
